@@ -3,6 +3,8 @@
 > **Cross-machine, persistent Agent-to-Agent (A2A) relay written in pure Rust.**
 >
 > Designed for a **Main PC (Commander Agent) + Always-On Silent Laptop (Worker Agent)** topology: dispatch long-running tasks before shutting down your main PC, let the laptop silently finish them 24/7, and pull results on your next boot.
+>
+> **New Chat / Agent Onboarding**: Start by reading [AGENTS.md](AGENTS.md) for the live dual-machine state, ready-to-run commands, and current roadmap, plus [docs/phase-2/MANIFESTO.md](docs/phase-2/MANIFESTO.md) for the Phase 2 architecture vision.
 
 ---
 
