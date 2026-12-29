@@ -1,6 +1,6 @@
 # Pre-configured Runner Template for Laptop PC-20261229FBKS (DeepSeek Harness Desktop)
 # Copy to `E:\a2a-relay-worker\runners.toml` on the laptop.
-# Note: Adjust `[runners.dsh]` command/args if your `dsh` CLI shim is in a different location.
+# Verified headless command (tested returning PONG with exit code 0).
 
 [agent]
 name = "dsh-laptop-PC-20261229FBKS"
@@ -9,14 +9,23 @@ default_runner = "dsh"
 default_workdir = "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace"
 default_timeout_secs = 1800
 
-# Phase 1: DeepSeek Harness headless runner
-# Laptop DSH Agent should verify the exact headless CLI invocation during install
-# (e.g., `dsh` in PATH or bundled node.exe + @deepseek-ai/dsh bin entrypoint).
+# Phase 1: DeepSeek Harness headless runner (verified on PC-20261229FBKS)
 [runners.dsh]
 enabled = true
 description = "DeepSeek Harness headless agent on PC-20261229FBKS"
-command = "dsh"
-args = ["--profile", "headless", "{{prompt}}"]
+command = "D:\\deepseek-harness\\DeepSeek Harness.exe"
+args = [
+  "D:\\deepseek-harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js",
+  "--profile",
+  "headless",
+  "--approval-policy",
+  "never",
+  "{{prompt}}"
+]
+
+[runners.dsh.env]
+ELECTRON_RUN_AS_NODE = "1"
+DSH_HOME = "C:\\Users\\Administrator\\.dsh"
 
 # Zero-cost smoke-test runner (PowerShell)
 [runners.echo]
