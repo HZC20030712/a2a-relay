@@ -1,0 +1,5 @@
+# Standalone Rust Windows-gnullvm installs bundle rust-lld + self-contained MinGW libs.
+# Using rust-lld with ld.lld flavor avoids requiring an external MinGW/Clang toolchain.
+[target.x86_64-pc-windows-gnullvm]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld"]

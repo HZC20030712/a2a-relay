@@ -1,0 +1,55 @@
+# a2a-relay Runner Configuration
+# Copy this file to `runners.toml` on your always-on laptop and adjust paths/commands as needed.
+# After editing `runners.toml`, call `a2a-relay reload` from your main PC to pick up new runners
+# without restarting the daemon ("一生二，二生三，三生万物").
+
+[agent]
+name = "laptop-relay-agent"
+description = "Always-on background worker node powered by a2a-relay"
+default_runner = "dsh"
+# Defaults to the daemon's working directory; change to e.g. "E:\\workspace" on your laptop.
+default_workdir = "."
+default_timeout_secs = 1800
+
+# ---------------------------------------------------------------------------
+# Phase 1: DeepSeek Harness (primary native agent on the laptop)
+# ---------------------------------------------------------------------------
+[runners.dsh]
+enabled = true
+description = "DeepSeek Harness headless agent (primary bootstrap runner)"
+command = "dsh"
+args = ["--profile", "headless", "{{prompt}}"]
+# Optional: override working directory for this runner
+# workdir = "E:\\workspace"
+# Optional: pass extra environment variables
+# [runners.dsh.env]
+# DEEPSEEK_API_KEY = "..."
+
+# Built-in lightweight smoke-test runner (useful for verifying connectivity without LLM cost)
+[runners.echo]
+enabled = true
+description = "Cross-platform shell echo runner for connectivity & lifecycle smoke tests"
+command = "powershell"
+args = ["-NoProfile", "-Command", "Write-Output '[echo runner] received:'; Write-Output $env:A2A_PROMPT"]
+
+# ---------------------------------------------------------------------------
+# Phase 2+: Future agents bootstrapped by DeepSeek Harness
+# Flip `enabled = true` (or let dsh edit this file) and run `a2a-relay reload`.
+# ---------------------------------------------------------------------------
+[runners.codex]
+enabled = false
+description = "OpenAI Codex CLI headless execution"
+command = "codex"
+args = ["exec", "{{prompt}}"]
+
+[runners.antigravity]
+enabled = false
+description = "Antigravity CLI agent runner"
+command = "agy"
+args = ["run", "{{prompt}}"]
+
+[runners.claude]
+enabled = false
+description = "Claude Code headless runner"
+command = "claude"
+args = ["-p", "{{prompt}}"]

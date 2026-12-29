@@ -1,0 +1,23 @@
+[package]
+name = "relay-daemon"
+version.workspace = true
+edition.workspace = true
+description = "Always-on A2A worker daemon for a2a-relay"
+
+[[bin]]
+name = "a2a-relay-daemon"
+path = "src/main.rs"
+
+[dependencies]
+a2a-proto = { path = "../a2a-proto" }
+anyhow = "1"
+axum = "0.7"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }

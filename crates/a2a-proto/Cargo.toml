@@ -1,0 +1,11 @@
+[package]
+name = "a2a-proto"
+version = "0.1.0"
+edition = "2021"
+description = "Core Agent-to-Agent (A2A) protocol types for a2a-relay"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
