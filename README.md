@@ -136,6 +136,6 @@ Add `--json` to any CLI subcommand for clean machine-readable JSON output when c
 
 ## Roadmap
 
-- [x] **v0.1**: Core A2A protocol crate, pure-Rust persistent async daemon, pluggable `runners.toml` (`dsh` default + `codex`/`antigravity`/`claude` templates), hot-reload, commander CLI.
-- [ ] **v0.2**: Orca-inspired `input-required` decision gates (`ask`/`reply` mailbox) and task DAG dependencies (`depends_on`).
-- [ ] **v0.3**: Automatic `git worktree` isolation per task + SSE real-time streaming (`tasks/sendSubscribe`) + MCP server wrapper for zero-friction Main Agent integration.
+- [x] **v0.1**: Core A2A protocol crate, pure-Rust persistent async daemon, pluggable `runners.toml` (`dsh` default + `codex`/`antigravity`/`claude` templates), hot-reload, LAN-first + WAN failover commander CLI.
+- [ ] **v0.2 (Phase 2 — [Phase 2 Manifesto](docs/phase-2/MANIFESTO.md))**: "One Computer in Mind, Elastic in Hardware" — Symmetric bidirectional P2P (`--peer`), SMB 3.0 Storage Pool (`Z:\`), Orca-inspired `input-required` decision gates (`ask`/`reply`), task DAG (`depends_on`), and embedded `/ui` live monitor.
+- [ ] **v0.3**: Automatic `git worktree` isolation per task + SSE real-time streaming (`tasks/sendSubscribe`) + MCP server wrapper + Mac peer onboarding.
