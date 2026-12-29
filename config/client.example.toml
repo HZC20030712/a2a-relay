@@ -1,0 +1,35 @@
+# a2a-relay Commander Client Configuration (Main PC)
+# Copy this file to `client.toml` (gitignored) and fill in your shared Bearer token.
+#
+# Dual-Path Automatic Failover:
+#   `a2a-relay` probes enabled endpoints in order with `probe_timeout_ms`.
+#   - On the same WiFi/LAN: hits the LAN IP directly in a few milliseconds (fastest).
+#   - Off-LAN / traveling: LAN probe times out quickly and seamlessly fails over to
+#     your Tailscale IP or WAN tunnel URL.
+
+token = "CHANGE_ME_TO_SHARED_TOKEN"
+probe_timeout_ms = 800
+request_timeout_secs = 30
+
+# Priority 1: Direct LAN (fastest when Main PC and Laptop share the same WiFi/router)
+# Tip: Bind DHCP static IP for the laptop on your router so 192.168.1.6 never drifts.
+[[endpoints]]
+name = "lan"
+url = "http://192.168.1.6:8787"
+enabled = true
+bypass_proxy = true
+
+# Priority 2: Tailscale Mesh VPN (recommended for cross-network / off-LAN access)
+# Install Tailscale on both Main PC and Laptop, replace with Laptop's 100.x.y.z IP, and set enabled = true.
+[[endpoints]]
+name = "tailscale"
+url = "http://100.64.0.2:8787"
+enabled = false
+bypass_proxy = true
+
+# Priority 3: Optional HTTPS reverse tunnel (e.g. Cloudflare Tunnel / frp)
+[[endpoints]]
+name = "wan-tunnel"
+url = "https://relay.example.com"
+enabled = false
+bypass_proxy = false

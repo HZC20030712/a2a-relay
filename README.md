@@ -88,13 +88,16 @@ $env:A2A_RELAY_TOKEN = "change-me-to-a-long-random-secret"
 
 > **Networking Tip**: Install [Tailscale](https://tailscale.com/) on both machines so your main PC can securely reach `http://<laptop-tailscale-ip>:8787` from anywhere without router port-forwarding.
 
-### 3. Dispatch Tasks from the Main PC (Commander)
+### 3. Dispatch Tasks from the Main PC (Commander — LAN-First + WAN Failover)
 
-Configure environment variables once (or pass `--url` / `--token` per call):
+Copy `config\client.example.toml` to `client.toml` (gitignored) to configure ordered endpoints (LAN first for speed, Tailscale/WAN tunnel second for off-LAN automatic failover; see [docs/NETWORKING.md](docs/NETWORKING.md)):
 
 ```powershell
-$env:A2A_RELAY_URL   = "http://<LAPTOP_LAN_OR_TAILSCALE_IP>:8787"
-$env:A2A_RELAY_TOKEN = "change-me-to-a-long-random-secret"
+Copy-Item config\client.example.toml client.toml
+# Edit client.toml with your shared token and LAN / Tailscale URLs
+
+# 0. Inspect all configured routes (LAN vs Tailscale vs WAN) & active failover target
+.\target\release\a2a-relay.exe route
 
 # 1. Check health & discover A2A Agent Card (enabled runners)
 .\target\release\a2a-relay.exe health

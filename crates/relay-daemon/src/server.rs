@@ -30,6 +30,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/.well-known/agent.json", get(get_agent_card))
         .route("/health", get(get_health))
+        .route("/healthz", get(get_health))
         .route("/a2a", post(handle_a2a_rpc))
         .route("/tasks/:id/logs", get(get_task_logs))
         .with_state(state)

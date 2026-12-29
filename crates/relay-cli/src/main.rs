@@ -6,28 +6,37 @@ use a2a_proto::{
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "a2a-relay",
     version,
-    about = "Commander CLI for dispatching persistent A2A tasks to your always-on laptop agent"
+    about = "Commander CLI for dispatching persistent A2A tasks with LAN-first + WAN failover"
 )]
 struct Cli {
-    /// Base URL of the laptop a2a-relay-daemon (e.g. http://100.x.y.z:8787)
-    #[arg(
-        long,
-        global = true,
-        env = "A2A_RELAY_URL",
-        default_value = "http://127.0.0.1:8787"
-    )]
-    url: String,
+    /// Path to client.toml (auto-detects ./client.toml if omitted)
+    #[arg(long, global = true, env = "A2A_RELAY_CLIENT_CONFIG")]
+    config: Option<PathBuf>,
+
+    /// Explicit single base URL override (bypasses client.toml endpoint list)
+    #[arg(long, global = true, env = "A2A_RELAY_URL")]
+    url: Option<String>,
+
+    /// Comma-separated priority list of URLs (e.g. http://192.168.1.6:8787,http://100.64.0.2:8787)
+    #[arg(long, global = true, env = "A2A_RELAY_URLS")]
+    urls: Option<String>,
 
     /// Bearer token matching the daemon's A2A_RELAY_TOKEN
     #[arg(long, global = true, env = "A2A_RELAY_TOKEN")]
     token: Option<String>,
+
+    /// Fast failover probe timeout in milliseconds when selecting across multiple endpoints
+    #[arg(long, global = true)]
+    probe_timeout_ms: Option<u64>,
 
     /// Emit raw JSON output (ideal when invoked by a commander agent)
     #[arg(long, global = true)]
@@ -39,6 +48,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Probe all configured LAN / Tailscale / WAN endpoints and show active failover route
+    Route,
+
     /// Check daemon health and active task counts
     Health,
 
@@ -76,9 +88,7 @@ enum Commands {
     },
 
     /// Check status and final output of a task
-    Status {
-        task_id: String,
-    },
+    Status { task_id: String },
 
     /// Fetch execution logs of a task
     Logs {
@@ -108,30 +118,257 @@ enum Commands {
     },
 
     /// Cancel an active task on the laptop daemon
-    Cancel {
-        task_id: String,
-    },
+    Cancel { task_id: String },
 
     /// Hot-reload runners.toml on the laptop daemon without restarting
     Reload,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct ClientFileConfig {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default = "default_probe_timeout_ms")]
+    probe_timeout_ms: u64,
+    #[serde(default = "default_request_timeout_secs")]
+    request_timeout_secs: u64,
+    #[serde(default)]
+    endpoints: Vec<EndpointConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct EndpointConfig {
+    name: String,
+    url: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_true")]
+    bypass_proxy: bool,
+}
+
+fn default_probe_timeout_ms() -> u64 {
+    800
+}
+
+fn default_request_timeout_secs() -> u64 {
+    30
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteProbeResult {
+    name: String,
+    url: String,
+    enabled: bool,
+    bypass_proxy: bool,
+    reachable: bool,
+    latency_ms: Option<u128>,
+    selected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+struct ResolvedSettings {
+    endpoints: Vec<EndpointConfig>,
+    token: Option<String>,
+    probe_timeout_ms: u64,
+    request_timeout_secs: u64,
+}
+
+impl ResolvedSettings {
+    fn from_cli(cli: &Cli) -> Result<Self> {
+        let file_cfg = load_client_config(cli.config.as_deref())?;
+
+        let mut endpoints: Vec<EndpointConfig> = Vec::new();
+
+        if let Some(single) = cli.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            endpoints.push(EndpointConfig {
+                name: "cli-url".to_string(),
+                url: single.trim_end_matches('/').to_string(),
+                enabled: true,
+                bypass_proxy: should_default_bypass_proxy(single),
+            });
+        } else if let Some(list) = cli.urls.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            for (idx, raw) in list.split(',').enumerate() {
+                let trimmed = raw.trim().trim_end_matches('/');
+                if trimmed.is_empty() {
+                    continue;
+                }
+                endpoints.push(EndpointConfig {
+                    name: format!("env-{}", idx + 1),
+                    url: trimmed.to_string(),
+                    enabled: true,
+                    bypass_proxy: should_default_bypass_proxy(trimmed),
+                });
+            }
+        } else if let Some(cfg) = &file_cfg {
+            for ep in &cfg.endpoints {
+                let mut normalized = ep.clone();
+                normalized.url = normalized.url.trim().trim_end_matches('/').to_string();
+                endpoints.push(normalized);
+            }
+        }
+
+        if endpoints.is_empty() {
+            endpoints.push(EndpointConfig {
+                name: "local".to_string(),
+                url: "http://127.0.0.1:8787".to_string(),
+                enabled: true,
+                bypass_proxy: true,
+            });
+        }
+
+        let token = cli
+            .token
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                file_cfg
+                    .as_ref()
+                    .and_then(|c| c.token.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
+
+        let probe_timeout_ms = cli
+            .probe_timeout_ms
+            .or_else(|| file_cfg.as_ref().map(|c| c.probe_timeout_ms))
+            .unwrap_or_else(default_probe_timeout_ms);
+
+        let request_timeout_secs = file_cfg
+            .as_ref()
+            .map(|c| c.request_timeout_secs)
+            .unwrap_or_else(default_request_timeout_secs);
+
+        Ok(Self {
+            endpoints,
+            token,
+            probe_timeout_ms,
+            request_timeout_secs,
+        })
+    }
+}
+
+fn should_default_bypass_proxy(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("://127.")
+        || lower.contains("://localhost")
+        || lower.contains("://192.168.")
+        || lower.contains("://10.")
+        || lower.contains("://100.")
+        || lower.contains("://172.16.")
+        || lower.contains("://[::1]")
+}
+
+fn load_client_config(explicit: Option<&Path>) -> Result<Option<ClientFileConfig>> {
+    if let Some(p) = explicit {
+        let raw = std::fs::read_to_string(p)
+            .with_context(|| format!("failed to read client config: {}", p.display()))?;
+        let parsed: ClientFileConfig = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse TOML client config: {}", p.display()))?;
+        return Ok(Some(parsed));
+    }
+
+    let mut candidates = vec![PathBuf::from("client.toml")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            // Walk up to check repo root when running from target/debug or target/release.
+            for ancestor in exe_dir.ancestors().take(4) {
+                let candidate = ancestor.join("client.toml");
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        candidates.push(PathBuf::from(home).join(".a2a-relay").join("client.toml"));
+    }
+
+    for path in candidates {
+        if path.is_file() {
+            let raw = std::fs::read_to_string(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            let parsed: ClientFileConfig = toml::from_str(&raw)
+                .with_context(|| format!("failed to parse {}", path.display()))?;
+            return Ok(Some(parsed));
+        }
+    }
+    Ok(None)
+}
+
+fn build_http_client(timeout: Duration, bypass_proxy: bool) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(timeout);
+    if bypass_proxy {
+        builder = builder.no_proxy();
+    }
+    Ok(builder.build()?)
+}
+
 struct RelayClient {
+    route_name: String,
     base_url: String,
     token: Option<String>,
     http: reqwest::Client,
 }
 
 impl RelayClient {
-    fn new(base_url: String, token: Option<String>) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()?;
-        Ok(Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
-            token,
-            http,
-        })
+    async fn connect(settings: &ResolvedSettings) -> Result<Self> {
+        let enabled: Vec<&EndpointConfig> =
+            settings.endpoints.iter().filter(|e| e.enabled).collect();
+        if enabled.is_empty() {
+            return Err(anyhow!(
+                "no enabled endpoints found in client configuration"
+            ));
+        }
+
+        // Single endpoint fast path: avoid extra probe RTT.
+        if enabled.len() == 1 {
+            let ep = enabled[0];
+            let http = build_http_client(
+                Duration::from_secs(settings.request_timeout_secs),
+                ep.bypass_proxy,
+            )?;
+            return Ok(Self {
+                route_name: ep.name.clone(),
+                base_url: ep.url.clone(),
+                token: settings.token.clone(),
+                http,
+            });
+        }
+
+        // Multi-endpoint failover: probe in priority order (LAN -> Tailscale -> WAN).
+        let probe_timeout = Duration::from_millis(settings.probe_timeout_ms.max(150));
+        let mut errors = Vec::new();
+        for ep in &enabled {
+            match probe_endpoint(ep, probe_timeout).await {
+                Ok(_) => {
+                    let http = build_http_client(
+                        Duration::from_secs(settings.request_timeout_secs),
+                        ep.bypass_proxy,
+                    )?;
+                    return Ok(Self {
+                        route_name: ep.name.clone(),
+                        base_url: ep.url.clone(),
+                        token: settings.token.clone(),
+                        http,
+                    });
+                }
+                Err(err) => {
+                    errors.push(format!("{} ({}): {}", ep.name, ep.url, err));
+                }
+            }
+        }
+
+        Err(anyhow!(
+            "all configured endpoints are unreachable:\n  - {}",
+            errors.join("\n  - ")
+        ))
     }
 
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -148,10 +385,9 @@ impl RelayClient {
         if authed {
             req = self.apply_auth(req);
         }
-        let resp = req
-            .send()
-            .await
-            .with_context(|| format!("request failed: GET {url}"))?;
+        let resp = req.send().await.with_context(|| {
+            format!("request failed via route '{}': GET {url}", self.route_name)
+        })?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -170,10 +406,12 @@ impl RelayClient {
         let url = format!("{}/a2a", self.base_url);
         let payload = JsonRpcRequest::new(method, params);
         let req = self.apply_auth(self.http.post(&url).json(&payload));
-        let resp = req
-            .send()
-            .await
-            .with_context(|| format!("request failed: POST {url} ({method})"))?;
+        let resp = req.send().await.with_context(|| {
+            format!(
+                "request failed via route '{}': POST {url} ({method})",
+                self.route_name
+            )
+        })?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -191,17 +429,121 @@ impl RelayClient {
     }
 }
 
+async fn probe_endpoint(ep: &EndpointConfig, timeout: Duration) -> Result<(u128, HealthResponse)> {
+    let http = build_http_client(timeout, ep.bypass_proxy)?;
+    let url = format!("{}/health", ep.url);
+    let started = Instant::now();
+    let resp = http.get(&url).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(anyhow!("HTTP {status}"));
+    }
+    let health: HealthResponse = resp.json().await?;
+    Ok((started.elapsed().as_millis(), health))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let client = RelayClient::new(cli.url, cli.token)?;
+    let settings = ResolvedSettings::from_cli(&cli)?;
+
+    if matches!(cli.command, Commands::Route) {
+        let probe_timeout = Duration::from_millis(settings.probe_timeout_ms.max(150));
+        let mut results = Vec::new();
+        let mut selected_found = false;
+
+        for ep in &settings.endpoints {
+            if !ep.enabled {
+                results.push(RouteProbeResult {
+                    name: ep.name.clone(),
+                    url: ep.url.clone(),
+                    enabled: false,
+                    bypass_proxy: ep.bypass_proxy,
+                    reachable: false,
+                    latency_ms: None,
+                    selected: false,
+                    agent_name: None,
+                    error: Some("disabled".to_string()),
+                });
+                continue;
+            }
+            match probe_endpoint(ep, probe_timeout).await {
+                Ok((ms, health)) => {
+                    let selected = !selected_found;
+                    selected_found = true;
+                    results.push(RouteProbeResult {
+                        name: ep.name.clone(),
+                        url: ep.url.clone(),
+                        enabled: true,
+                        bypass_proxy: ep.bypass_proxy,
+                        reachable: true,
+                        latency_ms: Some(ms),
+                        selected,
+                        agent_name: Some(health.agent_name),
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    results.push(RouteProbeResult {
+                        name: ep.name.clone(),
+                        url: ep.url.clone(),
+                        enabled: true,
+                        bypass_proxy: ep.bypass_proxy,
+                        reachable: false,
+                        latency_ms: None,
+                        selected: false,
+                        agent_name: None,
+                        error: Some(err.to_string()),
+                    });
+                }
+            }
+        }
+
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&results)?);
+        } else {
+            println!(
+                "{:<12}  {:<32}  {:<10}  {:<8}  {}",
+                "ROUTE", "URL", "STATUS", "LATENCY", "INFO"
+            );
+            for r in &results {
+                let status = if !r.enabled {
+                    "disabled"
+                } else if r.selected {
+                    "ACTIVE"
+                } else if r.reachable {
+                    "standby"
+                } else {
+                    "offline"
+                };
+                let lat = r
+                    .latency_ms
+                    .map(|m| format!("{m}ms"))
+                    .unwrap_or_else(|| "-".to_string());
+                let info = r
+                    .agent_name
+                    .as_deref()
+                    .or(r.error.as_deref())
+                    .unwrap_or("");
+                println!(
+                    "{:<12}  {:<32}  {:<10}  {:<8}  {}",
+                    r.name, r.url, status, lat, info
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    let client = RelayClient::connect(&settings).await?;
 
     match cli.command {
+        Commands::Route => unreachable!(),
         Commands::Health => {
             let health: HealthResponse = client.get_json("/health", false).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&health)?);
             } else {
+                println!("route:           {} ({})", client.route_name, client.base_url);
                 println!("status:          {}", health.status);
                 println!("agent:           {}", health.agent_name);
                 println!("default_runner:  {}", health.default_runner);
@@ -217,6 +559,7 @@ async fn main() -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&card)?);
             } else {
+                println!("Route:       {} ({})", client.route_name, client.base_url);
                 println!("Agent:       {} (v{})", card.name, card.version);
                 println!("Description: {}", card.description);
                 println!("Endpoint:    {}", card.url);

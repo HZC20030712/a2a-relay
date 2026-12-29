@@ -9,6 +9,7 @@
 *.db-shm
 *.log
 runners.toml
+client.toml
 .env
 .env.local
 

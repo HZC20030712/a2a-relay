@@ -1,0 +1,45 @@
+# Pre-configured Runner Template for Laptop PC-20261229FBKS (DeepSeek Harness Desktop)
+# Copy to `E:\a2a-relay-worker\runners.toml` on the laptop.
+# Note: Adjust `[runners.dsh]` command/args if your `dsh` CLI shim is in a different location.
+
+[agent]
+name = "dsh-laptop-PC-20261229FBKS"
+description = "Always-on background worker node on PC-20261229FBKS (Ryzen 7 6800H)"
+default_runner = "dsh"
+default_workdir = "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace"
+default_timeout_secs = 1800
+
+# Phase 1: DeepSeek Harness headless runner
+# Laptop DSH Agent should verify the exact headless CLI invocation during install
+# (e.g., `dsh` in PATH or bundled node.exe + @deepseek-ai/dsh bin entrypoint).
+[runners.dsh]
+enabled = true
+description = "DeepSeek Harness headless agent on PC-20261229FBKS"
+command = "dsh"
+args = ["--profile", "headless", "{{prompt}}"]
+
+# Zero-cost smoke-test runner (PowerShell)
+[runners.echo]
+enabled = true
+description = "PowerShell echo runner for LAN/WAN connectivity & failover smoke tests"
+command = "powershell"
+args = ["-NoProfile", "-Command", "Write-Output '[echo@PC-20261229FBKS] received:'; Write-Output $env:A2A_PROMPT"]
+
+# Phase 2+: Future agents bootstrapped by DeepSeek Harness ("一生二，二生三，三生万物")
+[runners.codex]
+enabled = false
+description = "OpenAI Codex CLI headless execution"
+command = "codex"
+args = ["exec", "{{prompt}}"]
+
+[runners.antigravity]
+enabled = false
+description = "Antigravity CLI agent runner"
+command = "agy"
+args = ["run", "{{prompt}}"]
+
+[runners.claude]
+enabled = false
+description = "Claude Code headless runner"
+command = "claude"
+args = ["-p", "{{prompt}}"]
